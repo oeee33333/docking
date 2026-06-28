@@ -1,21 +1,134 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>My Site - webdev01-team12</title>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Space Docking Simulator</title>
     <style>
-        body { font-family: sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; background: #f0f2f5; }
-        .box { text-align: center; padding: 2rem; background: white; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); }
-        h1 { color: #333; }
-        p { color: #666; }
-        .team { color: #007acc; font-weight: bold; }
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        html, body { width: 100%; height: 100%; overflow: hidden; background: #000; color: #cfe; font-family: 'Consolas', 'Menlo', monospace; }
+        #app { position: fixed; inset: 0; }
+        canvas { display: block; }
+
+        #hud {
+            position: fixed; inset: 0; pointer-events: none;
+            display: flex; flex-direction: column; justify-content: space-between;
+            padding: 12px; text-shadow: 0 0 4px #000;
+        }
+        .panel {
+            background: rgba(0, 20, 15, 0.45);
+            border: 1px solid rgba(80, 255, 200, 0.35);
+            border-radius: 6px;
+            padding: 8px 10px;
+            font-size: 12px;
+            line-height: 1.5;
+            backdrop-filter: blur(2px);
+        }
+        #topbar { display: flex; gap: 10px; align-items: flex-start; }
+        #topbar .panel { max-width: 320px; }
+        #bottombar { display: flex; gap: 10px; align-items: flex-end; justify-content: space-between; }
+
+        .bar-row { display: flex; align-items: center; gap: 6px; margin: 2px 0; }
+        .bar-label { width: 64px; color: #8fd; }
+        .bar-track { flex: 1; height: 8px; background: rgba(0,0,0,0.5); border: 1px solid rgba(80,255,200,0.3); position: relative; border-radius: 2px; }
+        .bar-center { position: absolute; left: 50%; top: -1px; bottom: -1px; width: 1px; background: rgba(255,255,255,0.5); }
+        .bar-fill { position: absolute; top: 0; bottom: 0; background: #3f6; }
+        .bar-fill.bad { background: #f55; }
+        .bar-val { width: 56px; text-align: right; font-size: 11px; color: #afd; }
+
+        #status { font-size: 14px; font-weight: bold; }
+        #status.ok { color: #5f5; }
+        #status.warn { color: #fc5; }
+        #status.bad { color: #f55; }
+
+        #crosshair {
+            position: fixed; left: 50%; top: 50%; transform: translate(-50%,-50%);
+            width: 40px; height: 40px; pointer-events: none; opacity: 0.0;
+        }
+
+        #overlay {
+            position: fixed; inset: 0; background: rgba(0,0,0,0.75);
+            display: flex; align-items: center; justify-content: center; z-index: 50;
+            pointer-events: auto;
+        }
+        #overlay.hidden { display: none; }
+        #overlay .card {
+            background: rgba(0,25,20,0.9); border: 1px solid #2a6; border-radius: 10px;
+            padding: 28px 34px; max-width: 560px; text-align: left;
+        }
+        #overlay h1 { color: #5fd; margin-bottom: 8px; }
+        #overlay h2 { color: #5fd; margin: 14px 0 6px; font-size: 15px; }
+        #overlay p, #overlay li { color: #cfe; font-size: 13px; line-height: 1.6; }
+        #overlay ul { padding-left: 18px; }
+        #overlay kbd {
+            background: #0a2a22; border: 1px solid #2a6; border-radius: 3px;
+            padding: 1px 6px; font-size: 12px; color: #8fd;
+        }
+        #overlay button {
+            margin-top: 18px; padding: 10px 22px; font: inherit; font-size: 14px;
+            background: #0a2a22; color: #5fd; border: 1px solid #2a6; border-radius: 6px;
+            cursor: pointer;
+        }
+        #overlay button:hover { background: #13402f; }
+        .hint { color: #6a8; font-size: 11px; margin-top: 10px; }
     </style>
 </head>
 <body>
-    <div class="box">
-        <h1>Hello, <span class="team">Team webdev01-team12</span>!</h1>
-        <p>Start editing <code>index.html</code> to build your website.</p>
+    <div id="app"></div>
+
+    <div id="hud">
+        <div id="topbar">
+            <div class="panel">
+                <div id="status">SEEKING DOCK</div>
+                <div id="vel"></div>
+                <div id="dist"></div>
+            </div>
+        </div>
+        <div id="bottombar">
+            <div class="panel" id="alignpanel">
+                <div style="color:#8fd;margin-bottom:4px;">DOCKING ALIGNMENT (6 DOF)</div>
+                <div id="bars"></div>
+            </div>
+            <div class="panel" style="max-width:260px;">
+                <div style="color:#8fd;margin-bottom:4px;">CONTROLS</div>
+                <div style="font-size:11px;line-height:1.6;">
+                    <b>Translate:</b> R/F fwd &middot; A/D strafe &middot; W/S up/down<br/>
+                    <b>Rotate:</b> Arrows pitch/yaw &middot; Q/E roll<br/>
+                    <b>Look:</b> Mouse &middot; <b>Stability:</b> T &middot; <b>Reset:</b> Backspace
+                </div>
+            </div>
+        </div>
     </div>
+
+    <div id="overlay">
+        <div class="card">
+            <h1>SPACE DOCKING SIMULATOR</h1>
+            <p>Pilot your spacecraft to the station and dock. Align all six degrees of freedom within tolerance, then ease in slowly.</p>
+
+            <h2>Translation</h2>
+            <ul>
+                <li><kbd>R</kbd>/<kbd>F</kbd> thrust forward / back</li>
+                <li><kbd>A</kbd>/<kbd>D</kbd> strafe left / right</li>
+                <li><kbd>W</kbd>/<kbd>S</kbd> thrust up / down</li>
+            </ul>
+            <h2>Rotation</h2>
+            <ul>
+                <li><kbd>↑</kbd>/<kbd>↓</kbd> pitch &middot; <kbd>←</kbd>/<kbd>→</kbd> yaw</li>
+                <li><kbd>Q</kbd>/<kbd>E</kbd> roll</li>
+                <li><kbd>T</kbd> toggle stability assist (damps rotation)</li>
+            </ul>
+            <h2>Looking & Docking</h2>
+            <ul>
+                <li>Move <b>mouse</b> to look around the cockpit canopy.</li>
+                <li>The <span style="color:#5ff">cyan reticle</span> on your canopy glass points straight ahead.</li>
+                <li>Line it up with the station's <span style="color:#ff5">yellow marker</span> &mdash; when they overlap, your docking port is aligned.</li>
+                <li>Approach slowly. All 6 alignment bars must turn green and stay green.</li>
+            </ul>
+            <div class="hint">Click the button, then click the canvas to lock the mouse.</div>
+            <button id="startBtn">LAUNCH</button>
+        </div>
+    </div>
+
+    <script type="module" src="./src/main.js"></script>
 </body>
 </html>
