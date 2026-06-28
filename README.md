@@ -1,50 +1,47 @@
-# MySite Project
+# Space Docking Simulator
 
-This is the student team's website project for the coding course.
+A 3D space-docking game built with [Three.js](https://threejs.org/) (loaded from a
+CDN, no build step / no npm required). Works as a static site — deploy to GitHub
+Pages directly.
 
-## Environment Overview
+## Play
 
-You are working inside a containerized workspace with:
+You pilot a spacecraft (two cylinders pointing forward: one carries the glass
+canopy/cockpit, the other carries the docking port) and must dock with a space
+station. Align **all six degrees of freedom** (X, Y, Z, pitch, yaw, roll) within
+tolerance and ease in slowly. A cyan reticle on the canopy glass and a yellow
+marker on the station help you line up: when they overlap, your docking port is
+aligned.
 
-- **VS Code: (code-server)** accessible at `https://code-server-container-platform.parami-ai.org/`
-- **Live preview** accessible at `https://mysite-container-platform.parami-ai.org/`
-- **Build tool**: Vite v8 dev server with hot-module replacement (HMR)
-- **Project directory**: `/home/student/mysite`
+Each run spawns the craft at a **random position and orientation** (all 6 DOF
+random). Hitting the station hull (or the facade beside the port) or docking too
+fast = mission failed.
 
-Students log in through the portal at `https://portal-container-platform.parami-ai.org/` using their Team ID and password. Once authenticated, the same session cookie grants access to both code-server and the live preview subdomains.
+### Desktop controls
 
-## How MySite Is Served
+- **R / F** – thrust forward / back
+- **A / D** – strafe left / right
+- **W / S** – thrust up / down
+- **↑ / ↓** – pitch · **← / →** – yaw · **Q / E** – roll
+- **T** – toggle stability assist (damps rotation)
+- **Mouse** – look around the canopy
+- **Backspace** – new random run
 
-- Vite runs inside this container on port `8080` and binds to `0.0.0.0`.
-- Nginx (the central gateway) authenticates the user via the `ccp_session` cookie, then proxies `https://mysite-container-platform.parami-ai.org/` to this Vite instance.
-- The Vite config (`vite.config.js`) allows requests from the platform domain and supports WebSocket HMR tunneling through nginx.
-- Any file saved under `/home/student/mysite` is reflected immediately in the browser preview thanks to Vite HMR.
+### Meta Quest 3S (VR)
 
-## Development Guidelines
+Open the page in the Quest browser and press **ENTER VR** (bottom-left button).
 
-- Keep the site as a **static site** (HTML, CSS, JavaScript, images, fonts).
-- Avoid server-side runtimes or frameworks that require a backend.
-- The final site should be buildable with `vite build`, producing a `dist/` folder of static assets.
+- **Headset** – look around
+- **Left stick** – move (strafe / forward-back)
+- **Right stick** – yaw / pitch
+- **Triggers** – up (right) / down (left)
+- **Grips** – roll right (right) / left (left)
+- **A (right)** – new random run
 
-## Deployment Target
+A 3D HUD panel inside the cockpit shows live 6-DOF alignment in VR.
 
-Later in the course, students are expected to push their site to **GitHub** and host it via **GitHub Pages** (or any other simple static hosting service such as Netlify, Vercel, or Cloudflare Pages).
+## Files
 
-Therefore:
-
-- Use **relative paths** for assets (`./images/logo.png` instead of absolute paths).
-- Ensure the site works when served from a subdirectory or a custom domain.
-- Do not rely on backend APIs or server-side rendering.
-- The `dist/` output after `vite build` should contain everything needed to host the site statically.
-
-## Available Commands
-
-From `/home/student/mysite`:
-
-- `vite` — start the dev server (already running in the background)
-- `vite build` — build the site for production into `dist/`
-- `vite preview` — preview the production build locally
-
-## Git
-
-This directory is initialized as a Git repository. Students should commit their work regularly and push to GitHub when instructed.
+- `index.html` – page, HUD/overlay UI, VR entry button
+- `src/main.js` – the whole game (scene, spacecraft, station, physics, docking
+  detection, collision/lose, WebXR VR)

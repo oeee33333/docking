@@ -42,6 +42,7 @@ const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.xr.enabled = true;   // WebXR (Meta Quest 3S) support
 app.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
@@ -49,6 +50,9 @@ scene.background = new THREE.Color(0x01030a);
 
 const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 5000);
 camera.rotation.order = 'YXZ';
+let xrPresenting = false;     // true while a VR session is active
+renderer.xr.addEventListener('sessionstart', () => { xrPresenting = true; });
+renderer.xr.addEventListener('sessionend',   () => { xrPresenting = false; });
 
 // ---------- Lights ----------
 scene.add(new THREE.AmbientLight(0x404858, 1.0));
@@ -335,9 +339,14 @@ reticle.position.copy(CFG.eyeLocal).add(new THREE.Vector3(0, 0, CFG.canopyR - 0.
 reticle.rotation.y = Math.PI; // face -Z (toward eye)
 craft.add(reticle);
 
-// Camera is child of craft at the eye
-craft.add(camera);
-camera.position.copy(CFG.eyeLocal);
+// Camera sits on a "head" group at the eye. In desktop mode the head/camera is
+// rotated by the mouse; in VR the headset pose drives the camera (relative to
+// the head, so the player's viewpoint stays at the cockpit eye).
+const head = new THREE.Group();
+head.position.copy(CFG.eyeLocal);
+craft.add(head);
+head.add(camera);
+camera.position.set(0, 0, 0);
 
 // =====================================================================
 //  CONTROL / INPUT
@@ -559,6 +568,9 @@ barDefs.forEach(b => {
 function fmt(n, u) { return (n>=0?'+':'') + n.toFixed(2) + ' ' + u; }
 
 function updateHUD(al) {
+    // store for the VR 3D HUD
+    al._allOk = ['x','y','z','pitch','yaw','roll'].every(k => Math.abs(al[k]) <= (k==='x'||k==='y'||k==='z' ? CFG.posTol : CFG.angTol));
+    lastAlignForHUD = al;
     // bars
     let allOk = true;
     barDefs.forEach(b => {
@@ -641,7 +653,12 @@ function readTranslation() {
     if (keys['KeyA']) t.x += 1;
     if (keys['KeyR']) t.z += 1;
     if (keys['KeyF']) t.z -= 1;
-    if (t.lengthSq() > 0) t.normalize().multiplyScalar(CFG.linAccel);
+    // merge VR controller input (analog, same sign convention)
+    t.x += vrInput.translate.x;
+    t.y += vrInput.translate.y;
+    t.z += vrInput.translate.z;
+    if (t.lengthSq() > 1) t.normalize();
+    t.multiplyScalar(CFG.linAccel);
     return t; // craft local
 }
 
@@ -657,7 +674,12 @@ function readRotation() {
     // roll (about Z): E = roll right
     if (keys['KeyE']) a.z += 1;
     if (keys['KeyQ']) a.z -= 1;
-    if (a.lengthSq() > 0) a.normalize().multiplyScalar(CFG.angAccel);
+    // merge VR controller input
+    a.x += vrInput.rotate.x;
+    a.y += vrInput.rotate.y;
+    a.z += vrInput.rotate.z;
+    if (a.lengthSq() > 1) a.normalize();
+    a.multiplyScalar(CFG.angAccel);
     return a;
 }
 
@@ -749,19 +771,193 @@ function dockTargetTransform() {
 }
 
 function applyCameraLook() {
-    camera.rotation.set(lookPitch, Math.PI + lookYaw, 0);
+    // In VR the headset drives the camera; only apply mouse-look on desktop.
+    if (xrPresenting) return;
+    head.rotation.set(lookPitch, Math.PI + lookYaw, 0, 'YXZ');
 }
 
 function animate() {
-    requestAnimationFrame(animate);
     const dt = Math.min(0.05, clock.getDelta());
+    updateVRInput();
     update(dt);
     applyCameraLook();
+    updateVRHUD();
     // subtle marker pulse
     const p = 0.7 + 0.3 * Math.sin(performance.now() * 0.004);
     markerMat.emissiveIntensity = 1.0 + p;
     guideMat.emissiveIntensity = 0.8 + p;
     renderer.render(scene, camera);
+}
+// Use setAnimationLoop so rendering also drives the WebXR session (required for VR).
+renderer.setAnimationLoop(animate);
+
+// =====================================================================
+//  WEBXR (Meta Quest 3S) -- headset look + controller control + 3D HUD
+// =====================================================================
+
+// --- VR entry button (only if the browser/device supports immersive-vr) ---
+const vrBtn = document.createElement('button');
+vrBtn.textContent = 'ENTER VR';
+vrBtn.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:30;padding:10px 16px;font:inherit;font-size:14px;background:#0a2a22;color:#5fd;border:1px solid #2a6;border-radius:6px;cursor:pointer;display:none;';
+document.body.appendChild(vrBtn);
+
+if (navigator.xr) {
+    navigator.xr.isSessionSupported('immersive-vr').then((supported) => {
+        if (supported) vrBtn.style.display = 'block';
+    }).catch(() => {});
+}
+
+vrBtn.addEventListener('click', async () => {
+    if (renderer.xr.isPresenting) {
+        renderer.xr.endSession();
+        return;
+    }
+    try {
+        const session = await navigator.xr.requestSession('immersive-vr', {
+            optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'],
+        });
+        renderer.xr.setReferenceSpaceType('local-floor');
+        await renderer.xr.setSession(session);
+        overlay.classList.add('hidden');
+    } catch (e) {
+        alert('Could not start VR: ' + e.message);
+    }
+});
+
+// --- Controllers ---
+const controller0 = renderer.xr.getController(0);
+const controller1 = renderer.xr.getController(1);
+const ctrlGrip0 = renderer.xr.getControllerGrip(0);
+const ctrlGrip1 = renderer.xr.getControllerGrip(1);
+scene.add(controller0, controller1, ctrlGrip0, ctrlGrip1);
+
+// simple ray / pointer mesh for each controller so the player sees their hands
+function makeControllerMesh() {
+    const g = new THREE.Group();
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.14, 12),
+        new THREE.MeshStandardMaterial({ color: 0x222230, metalness: 0.6, roughness: 0.4 }));
+    handle.rotation.x = Math.PI / 2;
+    g.add(handle);
+    const tip = new THREE.Mesh(new THREE.SphereGeometry(0.022, 12, 12),
+        new THREE.MeshStandardMaterial({ color: 0x55ffee, emissive: 0x22ccaa, emissiveIntensity: 0.8 }));
+    tip.position.z = 0.08;
+    g.add(tip);
+    return g;
+}
+ctrlGrip0.add(makeControllerMesh());
+ctrlGrip1.add(makeControllerMesh());
+
+// controller state (polled each frame)
+const ctrlState = {
+    left:  { stickX: 0, stickY: 0, trigger: 0, squeeze: 0, a: false, b: false },
+    right: { stickX: 0, stickY: 0, trigger: 0, squeeze: 0, a: false, b: false },
+};
+
+function pollController(src, handedness) {
+    const gp = src.gamepad;
+    const out = ctrlState[handedness];
+    if (!gp) return;
+    // axes: [0]=thumbstick X, [1]=thumbstick Y (up = negative)
+    out.stickX = gp.axes[0] || 0;
+    out.stickY = gp.axes[1] || 0;
+    // buttons: 0=trigger, 1=squeeze, 4/5 = A/B (or X/Y)
+    out.trigger = gp.buttons[0] ? (gp.buttons[0].value || 0) : 0;
+    out.squeeze = gp.buttons[1] ? (gp.buttons[1].value || 0) : 0;
+    out.a = gp.buttons[4] ? gp.buttons[4].pressed : false;
+    out.b = gp.buttons[5] ? gp.buttons[5].pressed : false;
+}
+
+function onSourcesUpdate() {
+    const session = renderer.xr.getSession();
+    if (!session) return;
+    for (const src of session.inputSources) {
+        if (!src.handedness || src.handedness === 'none') continue;
+        pollController(src, src.handedness);
+    }
+}
+renderer.xr.addEventListener('sessionstart', () => {
+    const session = renderer.xr.getSession();
+    session.addEventListener('inputsourceschange', onSourcesUpdate);
+    // poll every frame via the animation loop (updateVRInput)
+});
+
+// Merge controller input into the same control model as the keyboard.
+// Mapping (Quest Touch controllers):
+//   Left stick  X -> strafe,  Y -> forward/back
+//   Right stick X -> yaw,     Y -> pitch
+//   Right trigger -> thrust up,  Left trigger -> thrust down
+//   Right squeeze -> roll right, Left squeeze -> roll left
+//   A button (right) -> reset (new run)
+function updateVRInput() {
+    if (!xrPresenting) return;
+    onSourcesUpdate(); // refresh gamepad state
+    const L = ctrlState.left, R = ctrlState.right;
+    // dead-zone
+    const dz = (v) => (Math.abs(v) < 0.12 ? 0 : v);
+    vrInput.translate.x = -dz(L.stickX);   // player's right is -X
+    vrInput.translate.z = -dz(L.stickY);   // stick up (negative) -> forward (+Z)
+    vrInput.translate.y = (R.trigger) - (L.trigger);
+    vrInput.rotate.y = -dz(R.stickX);      // yaw right
+    vrInput.rotate.x = dz(R.stickY);       // stick up -> pitch up
+    vrInput.rotate.z = (R.squeeze) - (L.squeeze); // roll
+    if (R.a) { resetCraft(); }
+}
+const vrInput = { translate: new THREE.Vector3(), rotate: new THREE.Vector3() };
+
+// --- 3D HUD panel (visible in VR, attached to the head) ---
+const hudCanvas = document.createElement('canvas');
+hudCanvas.width = 512; hudCanvas.height = 256;
+const hudCtx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+const hudMat = new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, side: THREE.DoubleSide, depthTest: false, depthWrite: false });
+const hudPanel = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 0.6), hudMat);
+hudPanel.renderOrder = 998;
+hudPanel.position.set(0, -0.45, 0.6);
+hudPanel.rotation.x = 0.35;
+head.add(hudPanel);
+
+let lastAlignForHUD = null;
+function updateVRHUD() {
+    if (!xrPresenting) { hudPanel.visible = false; return; }
+    hudPanel.visible = true;
+    if (!lastAlignForHUD) return;
+    const al = lastAlignForHUD;
+    const ctx = hudCtx;
+    ctx.clearRect(0, 0, 512, 256);
+    ctx.fillStyle = 'rgba(0,20,15,0.6)'; ctx.fillRect(0, 0, 512, 256);
+    ctx.strokeStyle = '#2a6'; ctx.lineWidth = 4; ctx.strokeRect(2, 2, 508, 252);
+    ctx.fillStyle = '#5fd'; ctx.font = 'bold 26px monospace'; ctx.textAlign = 'left';
+    let title = 'SEEKING DOCK', col = '#f55';
+    if (gameState === 'won') { title = 'DOCKED!'; col = '#5f5'; }
+    else if (gameState === 'lost') { title = 'CRASHED'; col = '#f55'; }
+    else if (al._allOk && al.speed <= CFG.maxDockSpeed) { title = 'HOLD...'; col = '#fc5'; }
+    else if (al._allOk) { title = 'ALIGNED - GO SLOW'; col = '#fc5'; }
+    ctx.fillStyle = col; ctx.fillText(title, 16, 36);
+    ctx.fillStyle = '#cfe'; ctx.font = '18px monospace';
+    ctx.fillText(`Dist ${al.dist.toFixed(2)}m  Spd ${al.speed.toFixed(2)}m/s`, 16, 64);
+    // 6 bars
+    const defs = [
+        ['X', al.x, CFG.posTol], ['Y', al.y, CFG.posTol], ['Z', al.z, CFG.posTol],
+        ['PIT', al.pitch, CFG.angTol], ['YAW', al.yaw, CFG.angTol], ['ROL', al.roll, CFG.angTol],
+    ];
+    defs.forEach((d, i) => {
+        const x = 16 + i * 82, y = 90;
+        ctx.fillStyle = '#8fd'; ctx.font = '14px monospace'; ctx.textAlign = 'center';
+        ctx.fillText(d[0], x + 33, y);
+        ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(x, y + 6, 66, 14);
+        const ratio = Math.max(-1, Math.min(1, d[1] / d[2]));
+        const ok = Math.abs(d[1]) <= d[2];
+        ctx.fillStyle = ok ? '#3f6' : '#f55';
+        const w = Math.abs(ratio) * 33;
+        if (ratio >= 0) ctx.fillRect(x + 33, y + 6, w, 14);
+        else ctx.fillRect(x + 33 - w, y + 6, w, 14);
+        ctx.strokeStyle = '#2a6'; ctx.strokeRect(x, y + 6, 66, 14);
+        ctx.fillStyle = ok ? '#5f5' : '#f88'; ctx.font = '12px monospace';
+        ctx.fillText(d[1].toFixed(2), x + 33, y + 36);
+    });
+    ctx.fillStyle = '#6a8'; ctx.font = '13px monospace'; ctx.textAlign = 'left';
+    ctx.fillText('L-stick: move  R-stick: yaw/pitch  Trig: up/down  Grip: roll  A: reset', 16, 240);
+    hudTex.needsUpdate = true;
 }
 
 // =====================================================================
@@ -779,4 +975,5 @@ window.addEventListener('resize', () => {
     renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
-animate();
+// The render loop is driven by renderer.setAnimationLoop (set above), which also
+// powers the WebXR session. No manual animate() call needed.
